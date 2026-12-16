@@ -69,6 +69,10 @@ Flow Request::parse() {
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
     auto req_script_filter = runtime_.o.script_filter;
+    req_lang = -1.0f;   // lang=N: the language guard's penalty, the server's when absent (lang_guard.hpp)
+    req_lang_strict = 0;
+    req_lang_other = 0;
+    req_lang_args = -1;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
         for (;;) {
@@ -91,6 +95,10 @@ Flow Request::parse() {
                 else if (val == "ban-latin") req_script_filter = basalt::program::CommonOptions::ScriptFilter::ban_latin;
                 else { std::printf("ERR script_filter: expected off, auto, ban-cjk or ban-latin\n"); return Flow::next; }
             }
+            else if (key == "lang") req_lang = fv;
+            else if (key == "lang_strict") req_lang_strict = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "lang_other") req_lang_other = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "lang_args") req_lang_args = std::atoi(tok.c_str() + eq + 1);
             else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
@@ -296,6 +304,14 @@ Flow Request::parse() {
 
     grammar_resamples = 0;
     grammar_dead = false;
+    // the Korean answer's language guard (lang_guard.hpp), on the grammar's token texts
+    lguard.reset();
+    if (const float delta = req_lang >= 0.0f ? req_lang : lang_delta_default(req_lang_strict != 0);
+        delta > 0.0f && runtime_.grammar_vocab && req_ppl < 0 && req_score < 0)
+        if (const LangMask* lm = lang_mask(*runtime_.grammar_vocab); lm != nullptr && lm->run_tokens > 0)
+            lguard = std::make_unique<LangGuard>(*lm, delta, req_lang_strict != 0, ids.data(), ids.size(), req_lang_other != 0,
+                                                 req_lang_args);
+    if (lguard != nullptr && !runtime_.o.eos_ids.empty()) lguard->set_end((int32_t) runtime_.o.eos_ids.front());
     runtime_.req_imgs.clear();
     if (geni && !runtime_.o.vision) { std::printf("ERR this engine was started without --vision or --vision-external\n"); return Flow::next; }
 

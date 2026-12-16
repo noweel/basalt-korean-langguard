@@ -153,7 +153,10 @@ Flow Request::decode_loop(B& b) {
                 return Flow::error;
             }
         }
-        if (gguard != nullptr && gguard->on() && ppl == nullptr) {
+        // the grammar's redraw loop, which the Korean answer's language guard (lang_guard.hpp) shares: the guard's first
+        // penalized pick bounds the grammar's scan, and that row is drawn again under both
+        const bool g_on = gguard != nullptr && gguard->on();
+        if ((g_on || lguard != nullptr) && ppl == nullptr) {
             std::shared_ptr<const std::vector<float>> g_sb;
             std::vector<float> g_user_bias;
             const std::vector<float>* g_bias_ptr = &req_bias;
@@ -180,20 +183,44 @@ Flow Request::decode_loop(B& b) {
                 const ReplyRows pre = reply_rows(outv.data(), e0, a, produced_n, max_new, eos_ids, false);
                 const int scan_rows = e0 + pre.emit;
                 if (scan_from >= scan_rows) break;
-                const int miss = gguard->scan(outv.data(), scan_rows, scan_from, first_scan);
+                const int lmiss = lguard != nullptr ? lguard->peek(outv.data(), scan_rows, scan_from) : -1;
+                int miss = g_on ? gguard->scan(outv.data(), lmiss >= 0 ? lmiss : scan_rows, scan_from, first_scan) : -1;
                 first_scan = false;
-                if (miss < 0) break;
+                const bool lang_miss = miss < 0 && lmiss >= 0;
+                if (lang_miss) miss = lmiss;
+                if (miss < 0) {
+                    if (lguard != nullptr) lguard->advance(outv.data(), scan_from, scan_rows);
+                    break;
+                }
+                // the guard's penalty joins the bias the row is drawn again under
+                const std::vector<float>& rbias =
+                    lguard != nullptr ? lguard->bias_at(outv.data(), scan_from, miss, *g_bias_ptr) : *g_bias_ptr;
+                if (lguard != nullptr) lguard->advance(outv.data(), scan_from, miss);
+                const float* row_bias = lguard != nullptr && rbias.size() == (size_t) runtime_.n_vocab ? rbias.data() : redraw_bias;
+                const auto draw_row = [&](const uint32_t* allow_mask, size_t n_words, int32_t& t) {
+                    if (lang_miss) {   // the likeliest pick the grammar allows, under the guard's penalty (lang_guard.hpp)
+                        std::vector<float> lg((size_t) runtime_.n_vocab);
+                        if (!b.copy_logits(miss, lg.data())) return false;
+                        if (allow_mask != nullptr)
+                            for (size_t i = 0; i < lg.size(); ++i)
+                                if (i / 32 >= n_words || !((allow_mask[i / 32] >> (i % 32)) & 1u)) lg[i] = -INFINITY;
+                        const int32_t want = LangGuard::best(lg, rbias);
+                        if (want < 0) return false;
+                        return b.resample_row(miss, p, allow_mask, n_words, lguard->only(want).data(), t, runtime_.err);
+                    }
+                    return b.resample_row(miss, p, allow_mask, n_words, row_bias, t, runtime_.err);
+                };
                 int32_t gtok = 0;
-                const basalt::program::grammar::Redraw verdict = gguard->redraw(
-                    *g_bias_ptr,
-                    [&](const uint32_t* allow_mask, size_t n_words, int32_t& t) {
-                        return b.resample_row(miss, p, allow_mask, n_words, redraw_bias, t, runtime_.err);
-                    },
-                    [&](std::vector<float>& lg) {
-                        lg.resize((size_t) runtime_.n_vocab);
-                        return b.copy_logits(miss, lg.data());
-                    },
-                    gtok);
+                const basalt::program::grammar::Redraw verdict =
+                    g_on ? gguard->redraw(
+                               rbias, draw_row,
+                               [&](std::vector<float>& lg) {
+                                   lg.resize((size_t) runtime_.n_vocab);
+                                   return b.copy_logits(miss, lg.data());
+                               },
+                               gtok)
+                         : (draw_row(nullptr, 0, gtok) ? basalt::program::grammar::Redraw::drawn
+                                                       : basalt::program::grammar::Redraw::failed);
                 if (verdict == basalt::program::grammar::Redraw::failed) {
                     std::printf("ERR %s\n", runtime_.err.empty() ? "the masked draw failed" : runtime_.err.c_str());
                     return Flow::error;
@@ -206,7 +233,11 @@ Flow Request::decode_loop(B& b) {
                 }
                 outv[(size_t) miss] = gtok;
                 emit_a = a = miss;
-                ++grammar_resamples;
+                if (lguard != nullptr) {
+                    if (lang_miss) lguard->take_redraw(gtok);
+                    else lguard->advance(gtok);
+                }
+                if (!lang_miss) ++grammar_resamples;
                 const ReplyRows cur_rr = reply_rows(outv.data(), e0, miss, produced_n, max_new, eos_ids, false);
                 if (!cont_ok || miss + 1 >= T || window[(size_t) miss + 1] != gtok || cur_rr.ends ||
                     produced_n + cur_rr.emit >= max_new)
@@ -353,6 +384,9 @@ Flow Request::decode_loop(B& b) {
         p += keep;
         b.stamp_loop_end();
     }
+    if (lguard != nullptr && lguard->redraws > 0)
+        basalt::log::info("basalt serve", "language guard (%s): %lld picks drawn again in the answer, %lld kept a penalized token, %lld of other scripts, %lld English pieces after Hangul, %lld broken characters, %lld English words picked again (%lld changed), %lld repetitions broken (%lld by closing the thinking or ending the answer), %lld in tool arguments",
+                          lguard->strict() ? "strict" : "lenient", (long long) lguard->redraws, (long long) lguard->kept, (long long) lguard->other, (long long) lguard->glued_n, (long long) lguard->mended, (long long) lguard->repicked, (long long) lguard->reworded, (long long) lguard->loops, (long long) lguard->loop_ends, (long long) lguard->in_args);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar",
                           "%lld windows checked, %lld masked resamples, %lld drafts pruned, %lld forced, %.3f ms in grammar code (%.2f us/window)",

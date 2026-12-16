@@ -292,6 +292,16 @@ basalt_cpu_test(NAME auto_plan_test COMMAND auto_plan_test)
 set_tests_properties(auto_plan_test PROPERTIES TIMEOUT 60)
 
 # the grammar engine, guard, schema-to-grammar, and llama.cpp grammar tests (CPU only)
+# the Korean answer's language guard (src/program/serve/lang_guard.hpp) over a toy vocabulary, and a replay of
+# server replies through it without a GPU
+add_executable(lang_guard_test tests/program/lang_guard_test.cpp src/program/serve/lang_guard.cpp)
+target_include_directories(lang_guard_test PRIVATE src include)
+target_link_libraries(lang_guard_test PRIVATE grammar warnings)
+basalt_cpu_test(NAME lang_guard_test COMMAND lang_guard_test)
+add_executable(lang_guard_replay tests/program/lang_guard_replay.cpp src/program/serve/lang_guard.cpp)
+target_include_directories(lang_guard_replay PRIVATE src include)
+target_link_libraries(lang_guard_replay PRIVATE grammar warnings)
+
 add_executable(grammar_tests
   tests/program/grammar_suite_main.cpp
   tests/program/grammar_test.cpp

@@ -63,6 +63,12 @@ protected:
     int req_score_top{};
     int req_clip{};
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
+    // the Korean answer's language guard (lang_guard.hpp)
+    float req_lang{};        // lang=N: its penalty (< 0: the server's default, 0: off)
+    int req_lang_strict{};   // lang_strict=0|1: its mode (lenient when absent)
+    int req_lang_other{};    // lang_other=1: strict leaves Vietnamese letters and other scripts alone
+    int req_lang_args{-1};   // lang_args=0|1: strict judges a tool call's text arguments too (-1: --exp qc_lang_args)
+    std::unique_ptr<LangGuard> lguard{};
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};

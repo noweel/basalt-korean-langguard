@@ -193,6 +193,7 @@ Flow Request::complete() {
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
+                            sl.lguard = std::move(lguard);   // its language guard, likewise
                             sl.script_guard = script_guard;
                             sl.bias = req_bias_present ? req_bias : std::vector<float>{};
             // the slot keeps its conversation's shortest checkpoint (the system prompt, which other requests may

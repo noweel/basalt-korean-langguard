@@ -184,7 +184,9 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
                 }))
             return failed(why.empty() ? "the script filter draw failed" : why);
     }
-    if (sl.guard != nullptr && sl.guard->on()) {
+    // the grammar's redraw loop, which the Korean answer's language guard (lang_guard.hpp) shares, as in the solo loop
+    const bool g_on = sl.guard != nullptr && sl.guard->on();
+    if (g_on || sl.lguard != nullptr) {
         std::shared_ptr<const std::vector<float>> g_sb;
         std::vector<float> g_comb;
         const std::vector<float>* g_bias_ptr = &sl.bias;
@@ -216,25 +218,50 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             }
             // the first pick the grammar refuses is drawn again under its mask, and the window ends there; with no token
             // allowed at all the slot ends after the valid picks before it, as an error
-            const int miss = sl.guard->scan(out_.data(), scan_rows, scan_from, first_scan);
+            const int lmiss = sl.lguard != nullptr ? sl.lguard->peek(out_.data(), scan_rows, scan_from) : -1;
+            int miss = g_on ? sl.guard->scan(out_.data(), lmiss >= 0 ? lmiss : scan_rows, scan_from, first_scan) : -1;
             first_scan = false;
-            if (miss < 0) break;
+            const bool lang_miss = miss < 0 && lmiss >= 0;
+            if (lang_miss) miss = lmiss;
+            if (miss < 0) {
+                if (sl.lguard != nullptr) sl.lguard->advance(out_.data(), scan_from, scan_rows);
+                break;
+            }
+            const std::vector<float>& rbias =
+                sl.lguard != nullptr ? sl.lguard->bias_at(out_.data(), scan_from, miss, *g_bias_ptr) : *g_bias_ptr;
+            if (sl.lguard != nullptr) sl.lguard->advance(out_.data(), scan_from, miss);
+            const float* row_bias = sl.lguard != nullptr && rbias.size() == (size_t) n_vocab ? rbias.data() : redraw_bias;
             int32_t y = -1;
             std::string why;
-            const basalt::program::grammar::Redraw verdict = sl.guard->redraw(
-                *g_bias_ptr,
-                [&](const uint32_t* allow_mask, size_t, int32_t& t) {
-                    const basalt::model::Result r = s.resample_row(miss, allow_mask, redraw_bias, t);
+            const auto draw_row = [&](const uint32_t* allow_mask, size_t n_words, int32_t& t) {
+                if (lang_miss) {   // the likeliest pick the grammar allows, under the guard's penalty (lang_guard.hpp)
+                    std::vector<float> lg((size_t) n_vocab);
+                    if (const basalt::model::Result r = s.copy_logits(miss, lg.data()); !r.ok()) { why = r.message; return false; }
+                    if (allow_mask != nullptr)
+                        for (size_t i = 0; i < lg.size(); ++i)
+                            if (i / 32 >= n_words || !((allow_mask[i / 32] >> (i % 32)) & 1u)) lg[i] = -INFINITY;
+                    const int32_t want = LangGuard::best(lg, rbias);
+                    if (want < 0) { why = "the language guard found no pick"; return false; }
+                    const basalt::model::Result r = s.resample_row(miss, allow_mask, sl.lguard->only(want).data(), t);
                     if (!r.ok()) why = r.message;
                     return r.ok();
-                },
-                [&](std::vector<float>& lg) {
-                    lg.resize((size_t) n_vocab);
-                    const basalt::model::Result r = s.copy_logits(miss, lg.data());
-                    if (!r.ok()) why = r.message;
-                    return r.ok();
-                },
-                y);
+                }
+                const basalt::model::Result r = s.resample_row(miss, allow_mask, row_bias, t);
+                if (!r.ok()) why = r.message;
+                return r.ok();
+            };
+            const basalt::program::grammar::Redraw verdict =
+                g_on ? sl.guard->redraw(
+                           rbias, draw_row,
+                           [&](std::vector<float>& lg) {
+                               lg.resize((size_t) n_vocab);
+                               const basalt::model::Result r = s.copy_logits(miss, lg.data());
+                               if (!r.ok()) why = r.message;
+                               return r.ok();
+                           },
+                           y)
+                     : (draw_row(nullptr, 0, y) ? basalt::program::grammar::Redraw::drawn
+                                                : basalt::program::grammar::Redraw::failed);
             if (verdict == basalt::program::grammar::Redraw::failed) return failed(why.empty() ? "the masked draw failed" : why);
             if (verdict == basalt::program::grammar::Redraw::dead) {
                 grammar_dead = true;
@@ -244,6 +271,10 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             }
             out_[(size_t) miss] = y;
             emit_a = a = miss;
+            if (sl.lguard != nullptr) {
+                if (lang_miss) sl.lguard->take_redraw(y);
+                else sl.lguard->advance(y);
+            }
             // If the masked pick equals the next already-verified linear draft token, rows miss+1.. ran on the exact
             // same prefix, KV state, penalty history, and RNG counter; keep accepting and scanning them in this pass.
             const bool y_eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
@@ -456,9 +487,18 @@ void Runtime::end_slot(int b, const char* fin) {
     const SlotTally* tl = stats.slot(b);
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %lld\n", b, (long long) sl.produced, fin, ms,
+    // the last field, the language guard's request (lang_guard.hpp): its mode (0 none, 1 lenient, 2 strict), then the
+    // picks drawn again, kept penalized, of other scripts, glued to Hangul, broken characters, English words picked
+    // again, repetitions broken and of those by closing the thinking or ending the answer, picks in tool arguments
+    char lang[160] = "0";
+    if (const LangGuard* g = sl.lguard.get())
+        std::snprintf(lang, sizeof lang, "%d:%lld:%lld:%lld:%lld:%lld:%lld:%lld:%lld:%lld", g->strict() ? 2 : 1,
+                      (long long) g->redraws, (long long) g->kept, (long long) g->other, (long long) g->glued_n,
+                      (long long) g->mended, (long long) g->repicked, (long long) g->loops, (long long) g->loop_ends,
+                      (long long) g->in_args);
+    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %lld %s\n", b, (long long) sl.produced, fin, ms,
                 (long long) sl.drafts_accepted, (long long) sl.drafts_offered, (long long) sl.windows,
-                (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded, (long long) lc.files);
+                (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded, (long long) lc.files, lang);
     if (sl.decode_timing && sl.windows > 0) {
         const auto& timing = *sl.decode_timing;
         const auto adapt = slot_session(b).decode_adapt_stats();
@@ -491,6 +531,7 @@ void Runtime::end_slot(int b, const char* fin) {
     if (!sl.cached) drop_slot(b);
     sl.idle_busy = busy_now();
     sl.guard.reset();
+    sl.lguard.reset();
     sl.decode_timing.reset();
 }
 
