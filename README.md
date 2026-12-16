@@ -1,171 +1,122 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
+# basalt-korean-langguard
 
-Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4** and **GLM-5.3-Flash**. It runs
-on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integrated Blackwell of the DGX Spark and the RTX Spark
-(Arm64, sm_121), with what does not fit in VRAM
-(the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basaltllm.com](https://basaltllm.com).
+[Basalt](https://github.com/jesdga95/basalt) 엔진에서 모델이 한국어로 답할 때 한자, 가나, 키릴 문자, 베트남어, 한글에 붙은 영어 조각 같은 **다른 문자가 섞이는 것**을 막는 언어 검사입니다. 가중치는 건드리지 않고, 문제가 되는 토큰이 뽑힌 자리만 엔진이 다시 뽑습니다.
 
-<p align="center"><img src="docs/img/frontend.webp" alt="The Basalt web UI while a reply streams" width="720"></p>
+> 공식 Basalt 프로젝트와 관계없는 비공식 포크입니다. 상위 Basalt main(`49a54ead7`, 2026-12-15)에 이 검사만 더했습니다. [Claude Code](https://claude.com/claude-code)(Anthropic)와 함께 만들었습니다.
 
-**Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+> A decode-time language guard for Korean answers on Basalt: only the pick that would bring another script into a Korean answer is drawn again. On 85 Korean questions, answers with mixed-in scripts went from 76/85 to 0/85.
 
-Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakYWw9G6).
+## 한눈에 보기
 
-<p align="center">
-  <a href="https://github.com/sponsors/jesdga95"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/jesdga"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/jesdga"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+| | |
+|---|---|
+| 막는 것 | 한자·가나(병기 괄호는 남김), 키릴·베트남어 등 다른 문자, 한글에 붙은 영어, 깨진 글자 |
+| 효과 | 혼입이 있는 한국어 답 **76/85 → 0/85** |
+| 비용 | 디코드 0.3~1.5% |
+| 방식 | 문제 토큰이 뽑힌 자리만 다시 뽑음. 다른 자리의 확률 분포는 그대로 |
+| 범위 | 답, 코드 블록, 도구 호출 인수(파일 쓰기·bash), 생각 구간의 반복 고리 |
 
-## Requirements
+## 검증한 체크포인트
 
-- Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Blackwell GPU (compute capability 12.0) ([platforms](docs/platforms.md)).
-- Or a DGX Spark or another GB10 machine: Linux Arm64 with its integrated Blackwell GPU (12.1) ([Arm64](docs/arm64.md)).
-- Or an RTX Spark laptop: Windows on Arm with the N1X's integrated Blackwell GPU (12.1) and CUDA 13.4+ ([Arm64](docs/arm64.md#windows-on-arm)).
-- An NVIDIA driver of the R580 branch or newer, and the CUDA 13 toolkit (or its cuBLAS package): Basalt loads cuBLAS at run time.
-- To build: CMake 3.30+ with Ninja and GCC 13+ on Linux, or Visual Studio 2022+ with its C++ workload on Windows.
-- Enough system RAM for the experts that do not fit in VRAM.
-- The prebuilt Linux archives need glibc 2.38 and a libstdc++ with `GLIBCXX_3.4.32` (GCC 13's), so they do not run on Ubuntu 22.04 (glibc 2.35). Build from source or use the container image there ([platforms](docs/platforms.md#release-archives)).
+| 모델 | 팩 |
+|---|---|
+| Qwen4-35B-A3B | [jesdga/Qwen4-35B-A3B-Basalt](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) NVFP4 |
+| Qwen3.8-Flash-Next | 공식 NVFP4-DQ8 팩, NVIDIA FP4-Local(QAD) 가중치로 만든 팩 |
 
-## Quick start
+**체크포인트와 상관없이 동작합니다.** 검사는 엔진이 불러온 팩의 토큰 어휘로 문자 표를 만들고 가중치를 바꾸지 않습니다. 그래서 다른 양자화나 미세 조정판에도 그대로 적용됩니다.
 
-Either unpack a prebuilt archive (Linux and Windows, x64 and Arm64) from a
-[release](https://github.com/jesdga95/basalt/releases) and make the server's Python environment in its folder with
-[uv](https://docs.astral.sh/uv/getting-started/installation/):
+## 환경
 
-```sh
-cd basalt-vX.Y.Z-linux-x64
-uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
+| | |
+|---|---|
+| CPU | AMD Ryzen 9 9900X |
+| RAM | 96GB |
+| GPU | RTX 5090 32GB (443W) |
+| OS | Ubuntu 24.04, CUDA 13.0 |
+
+## 왜 이 방식인가
+
+| 시도한 방법 | 문제 |
+|---|---|
+| 다른 문자 토큰의 확률을 미리 깎기 | 혼입 37% 남음. 모든 자리의 분포가 바뀌고 일본어 요청이 깨짐 |
+| 뽑힌 뒤 샘플러로 다시 뽑기 | 확률 꼬리의 토큰이 뽑혀 답이 반복으로 무너짐 |
+| 온도 낮추기, `presence_penalty` | 혼입은 줄지 않고 생각 반복, 코드 식별자 손상 |
+| 출력층 LoRA(공개판, 직접 제작) | 생각 구간이 흐트러지거나 한자를 요청한 답까지 망가짐 |
+| 은닉 상태 감지기 | 85문항 중 5개가 반복·출력 상한으로 무너짐 |
+| **뽑힌 자리만 다시 뽑기 (채택)** | 혼입 0, 개입하지 않은 답은 검사를 끈 답과 글자까지 같음 |
+
+## 설정
+
+모두 엔진의 `--exp` 값입니다. 요청마다 끄려면 `"hanja_filter": false`를 보냅니다.
+
+```
+--exp qc_lang_paren=1,qc_lang_args=1,qc_lang_paren_glue=1,qc_lang_hyphen=2,qc_lang_bash=1
 ```
 
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
+| 옵션 | 하는 일 |
+|---|---|
+| `qc_lang_paren=1` | 병기 괄호 안의 한자·가나는 그대로 둠 |
+| `qc_lang_paren_glue=1` | 괄호 안이라도 한글에 붙은 한자·가나·영어는 막음 |
+| `qc_lang_args=1` | 도구 호출의 글 인수(파일 쓰기·고치기)를 검사 |
+| `qc_lang_bash=1` | `bash` 명령을 코드 규칙으로 검사 |
+| `qc_lang_hyphen=2` | "한글-영어" 꼴을 붙은 영어로 봄(코드 주석·문자열까지) |
+| `qc_lang_loop=12` (기본 켜짐) | 반복 고리 끊기 |
 
-```sh
-git clone https://github.com/jesdga95/basalt
-cd basalt
-cmake --workflow --preset release       # every model: bin/basalt, bin/basalt-bench, bin/basalt-vision, and .venv
+모드는 서버가 마지막 사용자 메시지로 정합니다. 한자·중국어·일본어를 요청하면 완화 모드, 아니면 엄격 모드입니다. 응답의 `timings`에 모드(`lang_mode`)와 개입 횟수가 실립니다.
+
+## 검증량
+
+| | |
+|---|---|
+| 통제 시험 | 답 15,633건(한국어 13,675건), 생성 토큰 3,420만 개 |
+| 실사용 | 요청 54,241건, 생성 토큰 7,347만 개(코딩 에이전트 백엔드) |
+| 실사용 출력 재판정 | 출력 17,687건을 GPU 없이 다시 판정 |
+| 회귀 시험 | 단위 시험 304개, 실제 출력 사례 6,902곳 |
+
+## 결과
+
+한국어 85문항과 한자·중국어·일본어 요청 15개, 생각 켬, 같은 시드에서 검사만 끄고 켰습니다.
+
+| | 검사 끔 | 검사 켬 |
+|---|---:|---:|
+| **혼입이 있는 한국어 답** | **76/85** | **0/85** |
+| 한자 2자 이상 | 72 | 0 |
+| 한글에 붙은 영어 | 24 | 0 |
+| 가나 | 15 | 0 |
+| 괄호 안 문장에 붙은 한자·가나·영어 | 14 | 0 |
+| 키릴 / 베트남어 / 깨진 글자 | 4 / 4 / 4 | 0 |
+| 한자·중국어·일본어 대조군 | 5/5, 5/5, 5/5 | 5/5, 5/5, 5/5 |
+
+실사용 출력 재판정에서 병기를 잘못 막은 곳은 없었습니다.
+
+## 속도 (Ryzen 9 9900X, 96GB, RTX 5090)
+
+| 쓰기 (tok/s) | Qwen4-35B-A3B | Qwen3.8-Flash-Next |
+|---|---:|---:|
+| 한국어 | 465 | 192 |
+| 영어 | 664 | 203 |
+| 코드 | 825 | 206 |
+| 실사용 전체 | 636 | 202 |
+
+**이 저장소의 판에는 디코드 관련 수정(초안기)이 들어 있지 않아, 위 값보다 약 6% 느립니다.** 검사 자체의 비용과는 관계없습니다.
+
+## 한계
+
+- 완화 모드는 한글이 있는 줄에서 이어진 한자를 막아, "'경제'를 한자로" 같은 요청에서 "經 濟"로 띄어 쓸 수 있습니다.
+- 한국어 줄에서 초안기가 예상하지 못한 영어 단어가 시작되면, 그 자리를 모델이 가장 높게 본 토큰으로 다시 고릅니다.
+- "재Load"처럼 한국어 접두어에 식별자를 붙인 표기도 혼입으로 봅니다.
+- 생각 구간의 다른 문자는 그대로 둡니다.
+
+## 빌드와 시험
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120 -DBASALT_MODELS=qwen4exp -DBUILD_TESTING=ON
+cmake --build build -j
+./build/lang_guard_test
 ```
 
-Optional, to build only some models:
+Basalt 자체의 설치와 사용법은 [README.upstream.md](README.upstream.md)에 있습니다.
 
-```sh
-cmake --preset release -DBASALT_MODELS=qwen4exp
-cmake --build --preset release
-```
+## 라이선스
 
-The preset builds with Ninja on Linux and with Visual Studio on Windows, so no Developer prompt is needed. A build of
-some models only, the tests, or a generator of your own: [building](docs/building.md).
-
-Then check the machine. `basalt doctor` names each missing piece (driver, GPU, cuBLAS, Python packages) in one line with
-its fix, and `basalt serve` runs the same checks before it starts. The Windows archive needs the CUDA 13 cuBLAS DLLs at
-run time — `cublas64_13.dll` and `cublasLt64_13.dll` — beside `basalt.exe` or on `PATH`; `doctor` names the cuBLAS DLL
-it could not load:
-
-```sh
-bin/basalt doctor
-```
-
-On Windows, run `.\bin\basalt.exe doctor` from PowerShell.
-
-This example uses one Blackwell card. From the Basalt folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
-
-```sh
-uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
-```
-
-`uv tool run` runs the Hugging Face CLI in a separate Python environment. If CMake fetched `uv` during a source build,
-replace `uv` in the command with the executable path printed after `made by` in the configure output. Quote the path if it
-contains spaces. In PowerShell, use `& "<path-to-uv.exe>" tool run ...`.
-
-Put the settings in `basalt_config.json`:
-
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4", "gpu": 0, "kv": "int8", "max-context": 8192 }],
-  "server": { "port": 8080 }
-}
-```
-
-```sh
-bin/basalt serve --config basalt_config.json
-```
-
-On Windows, start it with `.\bin\basalt.exe serve --config basalt_config.json`. The console logs `loaded` when the weights are ready. A client can check the `loaded` field at `http://127.0.0.1:8080/health`.
-
-Send the first message with the OpenAI-compatible API:
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-```
-
-In PowerShell:
-
-```powershell
-$body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-(Invoke-RestMethod -Uri 'http://127.0.0.1:8080/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $body).choices[0].message.content
-```
-
-See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
-The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
-
-## Models
-
-| Model | Context | Drafter | Images | Pack | Precision |
-|---|---|---|---|---|---|
-| [Qwen3.8-Flash-Next](docs/models/qwen38-flash-next.md) | 262K, longer with YaRN | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) | [precision](docs/precision/qwen38-flash-next.md) |
-| [DeepSeek-V4.1-Flash](docs/models/deepseek41.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1017-Basalt) ([STQ](docs/models/deepseek41.md#community-stq-packs)) | [precision](docs/precision/deepseek41.md) |
-| [Qwen3.8-27B](docs/models/qwen38-27b.md) | 262K | DFlash 2 | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) | [precision](docs/precision/qwen38-27b.md) |
-| [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md) | 1M | DFlash 2, MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) ([STQ](docs/models/qwen4-35b-a3b.md#community-stq-packs)) | [precision](docs/precision/qwen4-35b-a3b.md) |
-| [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md) | 262K | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.6-35B-A3B-Basalt) | [precision](docs/precision/qwen36-35b-a3b.md) |
-| [Hy4-flash](docs/models/hy4-flash.md) | 1M | DFly2 | yes | [Hugging Face](https://huggingface.co/jesdga/Hy4-flash-Basalt) ([hybrids](docs/models/hy4-flash.md#community-hybrid-packs)) | [precision](docs/precision/hy4-flash.md) |
-| [Inkling 2 Mini](docs/models/inkling2.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/Inkling-2-Mini-Basalt) | [precision](docs/precision/inkling2.md) |
-| [ERNIE-5.5-Flash](docs/models/ernie55.md) | 1M | DSpark | no | [Hugging Face](https://huggingface.co/florian862-art/ERNIE-5.5-Flash-Preview-Basalt) | [precision](docs/precision/ernie55.md) |
-| [Gemma 4](docs/models/gemma4.md) | 262K | assistant drafter | 26B A4B and 31B | [Hugging Face](https://huggingface.co/jesdga/Gemma-4-Basalt) | [precision](docs/precision/gemma4.md) |
-| [GLM-5.3-Flash](docs/models/glm-5-3-flash.md) | the pack's own | next-n, off by default | no | [convert from Unsloth's GGUFs](docs/models/glm-5-3-flash.md#pack) | [precision](docs/models/glm-5-3-flash.md#against-the-bf16-reference) |
-
-Every model reads documents (PDF, text), and its drafter is on by default unless the table says otherwise.
-
-STQ-Trellis (`v8`) packs use mixed-bitrate per-expert trellis quantization (1.50 to 4.00 bpw) for smaller VRAM/RAM footprints; supported for DeepSeek-V4.1-Flash (single GPU, two-GPU `--gpu-mode split`, and multi-GPU `--gpu-mode peer`, with lower KLD at matched size) and Qwen4-35B-A3B (single GPU), with further models to follow.
-
-All models compared, with each one's context limit, flags and cards: [models](docs/models/index.md).
-
-## Video
-
-Qwen4-35B-A3B, Qwen3.8-Flash-Next and Qwen3.8-27B read video; DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4 and GLM-5.3-Flash do not. A video is named like an image in a chat message, and needs
-`--vision` and FFmpeg on the machine. Flash-Next decodes frames on the GPU with NVDEC; the 27B decodes them on the CPU.
-How a request names a video, and the limits: [video](docs/running.md#video).
-
-## Documentation
-
-- **About:** [what Basalt is and who makes it](docs/about.md).
-- **Run:** [running](docs/running.md), [metrics for sizing](docs/metrics.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
-  [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
-  [documents](docs/configuration/documents.md),
-  [diagnostics](docs/configuration/diagnostics.md), [platforms](docs/platforms.md).
-- **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md), [DeepSeek](docs/models/deepseek41.md),
-  [Qwen3.8-27B](docs/models/qwen38-27b.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md), [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md), [Hy4-flash](docs/models/hy4-flash.md), [Inkling 2 Mini](docs/models/inkling2.md),
-  [ERNIE-5.5-Flash](docs/models/ernie55.md), [Gemma 4](docs/models/gemma4.md),
-  [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
-- **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality-suite.md).
-- **Build and develop:** [building](docs/building.md), [adding a model](docs/architecture/adding-a-model.md), [community runs](docs/community.md),
-  [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
-- **Coding agents:** In a Basalt checkout, ask your agent to read [AGENTS.md](AGENTS.md) and follow [CONTRIBUTING.md](CONTRIBUTING.md) before changing or benchmarking Basalt.
-
-## Credits
-
-- **Code:** [Strata](https://github.com/Niko1221/Strata), the project Basalt forks (MIT); [Infernix](https://github.com/Wallawalla47/Infernix)
-  (Ian Ranson and contributors, Apache-2.0), whose kernels are adapted; [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
-  (MIT); and [NInfer](https://github.com/Neroued/ninfer) (Neroued and contributors, Apache-2.0), whose FP8, int8 and expert
-  kernels are adapted. Licences: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
-- **Models:** [Qwen](https://huggingface.co/Qwen), [DeepSeek](https://huggingface.co/deepseek-ai), [Tencent](https://huggingface.co/tencent) (Hy4-flash), Thinking Machines Lab (Inkling 2 Mini), [Baidu](https://huggingface.co/baidu) (ERNIE-5.5-Flash) and [Google](https://huggingface.co/google) (Gemma 4), under the licences on their cards;
-  [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [NVIDIA](https://huggingface.co/nvidia)'s NVFP4 checkpoints;
-  [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 27B (Apache-2.0); [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
-
-Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) or
-[sponsored](https://github.com/sponsors/jesdga95) the project.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
+MIT. Basalt(Copyright (c) 2026 Jesús Gulfo)를 바탕으로 합니다.
