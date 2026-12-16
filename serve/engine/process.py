@@ -60,6 +60,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -102,6 +103,57 @@ QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it 
 
 REQUEST_LINES = False    # --request-lines: echo each request's DONE figures on stdout
 PENALTY_LAST_N_DEFAULT = 64  # the penalty window of a request that sets a penalty but no penalty_last_n
+
+
+# the Korean answer's language guard (src/program/serve/lang_guard.hpp): a request that asks for text in Chinese, Japanese or Hanja (the language guard's lenient mode): CJK
+# characters in its last user text, a translation, or a script named as what to write in, with or without a particle
+# ("한자로", "한자 원문으로", "한자를 병기해서", "한자와 함께", "일본어로 번역", "in Japanese"), or text in several languages
+# ("열 개 언어로": with the strict mode the Japanese and Chinese cells of such a table came out empty), or the Hanja of a
+# word asked for ("한자가 뭐야?", "한자 알려 줘"). Naming the script alone
+# ("한자 문화권", "중국어를 쓰는 사용자") asks for none, nor does a request to leave it out ("한자 병기 없이", "한자로 쓰지
+# 마"): the answer stays Korean (strict).
+_LANG_INTENT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|번역|translat|"
+                          r"(?:한자|한문|중국어|일본어|중문|일문|간체|번체|병음|히라가나|가타카나)\s*(?:를|을|와|과|도)?\s*"
+                          r"(?:으로|로|표기|병기|글자|문장|원문|함께|같이|섞어|적어|붙여|달아)"
+                          r"(?![^.?!\n]{0,8}?(?:지\s*마|지\s*말|없이|말고|빼|금지))|"
+                          # the Hanja itself asked for ("온고지신의 한자가 뭐야?", "한자 알려 줘", "한자 뜻을 풀이해 줘", "내 이름
+                          # 한자 좀 찾아 줘", "한자를 한 글자씩 음과 뜻으로 풀어 줘"): with the strict mode the answer had none
+                          r"(?:한자|한문)\s*(?:(?:가|는|를|을|의|도)\s*(?:(?!빼|없이|말고|지\s*마|지\s*말|금지|모르)[^.?!\n]){0,12}?|좀\s*)?"
+                          r"(?:뭐|무엇|무슨|뭔지|어떻게|어떤|알려|가르쳐|찾아|보여|풀어|풀이|써\s*줘|써\s*주|적어|뜻|훈|독음|음과|음을)"
+                          r"(?![^.?!\n]{0,8}?(?:지\s*마|지\s*말|없이|말고|빼|금지))|"
+                          r"\b(?:in|into|to)\s+(?:chinese|japanese|mandarin|cantonese)\b|kanji|hanja|hiragana|katakana|pinyin|"
+                          # text in several languages, which Chinese and Japanese are among ("열 개 언어로", "여러 언어로")
+                          r"(?:여러|세계|각|[0-9]+\s*개|(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무)\s*(?:개|가지))\s*(?:나라의?\s*)?"
+                          r"(?:언어|국어|나라\s*말)\s*(?:으로|로)|다국어\s*로|\bin\s+(?:several|many|multiple|different|[0-9]+|two|three|four|five|six|seven|eight|nine|ten)\s+languages\b",
+                          re.IGNORECASE)
+# ... and a request about Vietnamese or a language in another script (Cyrillic, Thai, Devanagari, Arabic...): such
+# letters in its last user text, the language or a country that writes it named, or text in several languages. The strict
+# mode then leaves those letters alone (lang_other=1); a Korean answer to any other request has no use for them.
+_OTHER_SCRIPT = re.compile("[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9\u0400-\u10ff\u1200-\u1cff]|"
+                           "베트남|월남|하노이|호찌민|호치민|러시아|소련|키릴|우크라이나|벨라루스|불가리아|세르비아|몽골|카자흐|태국|라오스|캄보디아|"
+                           "크메르|미얀마|버마|티베트|힌디|산스크리트|데바나가리|벵골|방글라데시|타밀|네팔|스리랑카|아랍|페르시아|이란어|우르두|"
+                           "히브리|이스라엘|조지아|아르메니아|에티오피아|다국어|다언어|외국어|국제화|현지화|유니코드|각국|(?:여러|세계)\\s*(?:나라|언어|각)|"
+                           "vietnam|russia|cyrillic|ukrain|belarus|bulgaria|serbia|mongol|kazakh|\\bthai|\\blao\\b|khmer|burmese|tibetan|hindi|"
+                           "sanskrit|devanagari|bengali|\\btamil|nepali|arabic|persian|farsi|\\burdu|hebrew|georgian|armenian|amharic|"
+                           "multilingual|i18n|l10n|unicode|프랑스어|포르투갈어|체코어|french|portuguese|czech", re.IGNORECASE)
+
+
+def _last_user_text(messages) -> str | None:
+    """The text of the last user message that holds text (a tool result alone is skipped), or None without one."""
+    if not isinstance(messages, list):
+        return None
+    for m in reversed(messages):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            parts = [x.get("text") for x in c if isinstance(x, dict) and x.get("type") in ("text", "input_text")
+                     and isinstance(x.get("text"), str)]
+            if parts:
+                return "\n".join(parts)
+    return None
 
 
 def _number(v) -> bool:
@@ -790,6 +842,33 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         seed = sampling.get("seed")
         if _number(seed) and seed == int(seed):
             keys += f" seed={int(seed)}"
+        # the Korean answer's language guard (the engine's lang=N lang_strict=0|1, lang_guard.hpp): "hanja_filter": false
+        # turns it off for the request, "lang_penalty": N sets its penalty (0 off), "lang_strict": true/false its mode;
+        # else the mode is strict unless the last user text asks for Chinese, Japanese or Hanja (_LANG_INTENT)
+        lang = sampling.get("lang_penalty")
+        if sampling.get("hanja_filter") is False:
+            keys += " lang=0"
+        else:
+            if _number(lang) and float(lang) >= 0.0:
+                keys += f" lang={float(lang)!r}"
+            strict = sampling.get("lang_strict")
+            if not isinstance(strict, bool):
+                text = _last_user_text(sampling.get("messages"))
+                strict = None if text is None else not _LANG_INTENT.search(text)
+            if strict is not None:
+                keys += f" lang_strict={int(strict)}"
+            # "lang_other": true/false, else a request about Vietnamese or another script keeps those letters
+            other = sampling.get("lang_other")
+            if not isinstance(other, bool):
+                text = _last_user_text(sampling.get("messages"))
+                other = bool(text and _OTHER_SCRIPT.search(text))
+            if strict and other:
+                keys += " lang_other=1"
+            # "lang_args": true/false judges a tool call's text arguments too (strict alone; without it the engine's
+            # --exp qc_lang_args decides)
+            args = sampling.get("lang_args")
+            if isinstance(args, bool):
+                keys += f" lang_args={int(args)}"
         # the horde/koboldcpp filters and the dynamic temperature + smoothing (the engine refuses a list
         # filter or a dynamic temperature on the wide path; config.checked_sampling validates the ranges)
         z = sampling.get("tfs")

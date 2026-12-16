@@ -169,7 +169,27 @@ def request_timings(prompt_tokens: int, generated: int, last: dict, *, windows: 
             **({"decode_windows": windows, "decode_window_tokens": window_tokens} if windows else {}),
             # draft counts only when reported
             **({"draft_n": int(last["drafts_offered"]), "draft_n_accepted": int(last["drafts_accepted"])}
-               if last.get("drafts_offered") is not None else {})}
+               if last.get("drafts_offered") is not None else {}),
+            # ... and what the Korean answer's language guard did in this request
+            **lang_guard_timings(last.get("lang"))}
+
+
+LANG_GUARD_FIELDS = ("lang_redraws", "lang_kept", "lang_other", "lang_glued", "lang_broken", "lang_repicked", "lang_loops",
+                     "lang_loop_ends", "lang_in_args")
+
+
+def lang_guard_timings(lang) -> dict:
+    """The language guard's part of `timings` (src/program/serve/lang_guard.hpp) from the engine's BDONE field:
+    `lang_mode` ("off": the request ran without the guard, "lenient", "strict") and, with a guard, its counts: picks
+    drawn again, of those kept penalized, of other scripts, glued to Hangul, broken characters, English words picked
+    again, repetitions broken and of those by closing the thinking or ending the answer, picks in tool arguments.
+    Nothing without the field."""
+    if not isinstance(lang, list) or not lang:
+        return {}
+    mode = {0: "off", 1: "lenient", 2: "strict"}.get(lang[0])
+    if mode is None:
+        return {}
+    return {"lang_mode": mode, **dict(zip(LANG_GUARD_FIELDS, lang[1:]))}
 
 
 def _refuse_images(why: str):
