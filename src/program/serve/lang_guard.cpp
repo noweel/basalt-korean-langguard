@@ -54,6 +54,66 @@ bool is_other(uint32_t c) {
            (c >= 0xAB70 && c <= 0xABFF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFE) ||
            (c >= 0x10000 && c <= 0x1AFFF) || (c >= 0x1E000 && c <= 0x1EFFF);
 }
+// (qc_lang_latin) A Latin letter with a mark that a word of another language holds ("doğru", "güçlü", "modèle", "chú"):
+// Latin-1 and Latin Extended-A and -B, but for the marks a romanization alone writes (the macron of pinyin, Hepburn and
+// Sanskrit, pinyin's caron, the acute s of "śūnyatā").
+bool is_marked(uint32_t c) {
+    if (c < 0xC0 || c > 0x24F || c == 0xD7 || c == 0xF7) return false;
+    if (c == 0x100 || c == 0x101 || c == 0x112 || c == 0x113 || c == 0x12A || c == 0x12B || c == 0x14C || c == 0x14D || c == 0x16A ||
+        c == 0x16B || c == 0x11A || c == 0x11B || c == 0x15A || c == 0x15B || (c >= 0x1CD && c <= 0x1DC))
+        return false;
+    return true;
+}
+// (qc_lang_latin) A letter a romanization alone writes: the macron and caron vowels of pinyin and Hepburn ("mā", "mǎ", "Tōkyō").
+bool is_roman_mark(uint32_t c) {
+    return c == 0x100 || c == 0x101 || c == 0x112 || c == 0x113 || c == 0x12A || c == 0x12B || c == 0x14C || c == 0x14D || c == 0x16A ||
+           c == 0x16B || c == 0x11A || c == 0x11B || (c >= 0x1CD && c <= 0x1DC);
+}
+// A lower-case Latin letter (past Latin-1 the pairs alternate: close enough for a word's first letter).
+bool is_lower_latin(uint32_t c) {
+    if (c >= 'a' && c <= 'z') return true;
+    if (c >= 0xDF && c <= 0xFF) return c != 0xF7;
+    if (c >= 0x100 && c <= 0x24F) return (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E) ? (c & 1) == 0 : (c & 1) == 1;
+    return false;
+}
+// (qc_lang_latin) A lower-case word that reads as one pinyin syllable with its tone written as an acute or a grave
+// ("má", "bù", "wèn", "yí", "mài": an answer about Chinese writes them in the running text, "불 bù + 4성"). The macron and
+// the caron are a romanization's alone and never counted (is_marked()).
+bool pinyin_syllable(std::string_view w) {
+    char p[8];
+    int n = 0, tones = 0;
+    for (size_t i = 0; i < w.size();) {
+        if (n >= 7) return false;
+        const uint8_t b = (uint8_t) w[i];
+        if (b >= 'a' && b <= 'z') { p[n++] = (char) b; ++i; continue; }
+        if (b != 0xC3 || i + 1 >= w.size()) return false;
+        switch (0xC0u | ((uint8_t) w[i + 1] & 0x3F)) {
+            case 0xE0: case 0xE1: p[n++] = 'a'; ++tones; break;
+            case 0xE8: case 0xE9: p[n++] = 'e'; ++tones; break;
+            case 0xEC: case 0xED: p[n++] = 'i'; ++tones; break;
+            case 0xF2: case 0xF3: p[n++] = 'o'; ++tones; break;
+            case 0xF9: case 0xFA: p[n++] = 'u'; ++tones; break;
+            case 0xFC: p[n++] = 'v'; break;   // ü
+            default: return false;
+        }
+        i += 2;
+    }
+    if (tones != 1) return false;
+    const std::string_view s(p, (size_t) n);
+    static constexpr std::string_view kInit[] = {"zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w"};
+    static constexpr std::string_view kFinal[] = {"a", "o", "e", "i", "u", "v", "ai", "ei", "ui", "ao", "ou", "iu", "ie", "ve", "ue", "er", "an", "en", "in", "un", "vn",
+                                                  "ang", "eng", "ing", "ong", "ia", "iao", "ian", "iang", "iong", "ua", "uo", "uai", "uan", "uang"};
+    std::string_view init;
+    for (const std::string_view k : kInit)
+        if (s.substr(0, k.size()) == k) { init = k; break; }
+    const std::string_view fin = s.substr(init.size());
+    if (std::find(std::begin(kFinal), std::end(kFinal), fin) == std::end(kFinal)) return false;
+    const char f0 = fin.front();
+    if (init.empty()) return f0 == 'a' || f0 == 'o' || f0 == 'e';   // ("ài", "ér": i, u and ü take y or w)
+    if (init == "g" || init == "k" || init == "h") return f0 != 'i' && f0 != 'v';
+    if (init == "j" || init == "q" || init == "x") return f0 == 'i' || f0 == 'u' || f0 == 'v';
+    return true;
+}
 // The vowels with a mark that Vietnamese shares with French, Portuguese or pinyin, as their plain letter; 0 for another letter.
 // `mark`: 1 grave, 2 acute, 3 tilde, 4 circumflex. (é and è are left out: "thé", "né" are French more often.)
 char shared_vowel(uint32_t c, int& mark) {
@@ -213,7 +273,17 @@ uint32_t token_flags(const std::string& s) {
     uint8_t prev = 0;
     int run = 0;
     bool first = true;
+    int lead_word = 0;   // (qc_lang_latin) 0 before the token's first word, 1 inside it, 2 past it or none
     const size_t left = walk(s, [&](uint32_t c) {
+        if (lead_word < 2) {
+            if (is_latin(c)) {
+                if (lead_word == 0 && is_lower_latin(c)) f |= LangMask::kLeadLower;
+                if (is_marked(c)) f |= LangMask::kMark;
+                lead_word = 1;
+            } else if (lead_word == 1 || c != ' ') {
+                lead_word = 2;
+            }
+        }
         if (is_kana(c)) f |= LangMask::kKana;
         if (is_foreign_letter(c)) f |= LangMask::kForeign;
         if (is_latin(c)) f |= LangMask::kLatin;
@@ -246,7 +316,7 @@ uint32_t token_flags(const std::string& s) {
         if (run >= 2) f |= LangMask::kRun;
         if (k == 1 && prev == 2) f |= LangMask::kGlued;
         prev = k;
-    }, [&] { run = 0; prev = 0; first = false; blank = false; lead = false; pair = 0; safe = false; whole = false; });
+    }, [&] { run = 0; prev = 0; first = false; blank = false; lead = false; pair = 0; safe = false; whole = false; lead_word = 2; });
     if (word && whole && left == 0) f |= LangMask::kWord;
     if ((f & LangMask::kAccent) && viet_syllable(std::string_view(s).substr(s.front() == ' ' ? 1 : 0))) f |= LangMask::kViet;
     if (blank) f |= LangMask::kBlank;
@@ -352,7 +422,7 @@ const LangMask* lang_mask(const basalt::program::grammar::PackVocab& pv) {
     return slot.get();
 }
 
-LangGuard::LangGuard(const LangMask& m, float delta, bool strict, const int64_t* ids, size_t n, bool other_ok, int args)
+LangGuard::LangGuard(const LangMask& m, float delta, bool strict, const int64_t* ids, size_t n, bool other_ok, int args, int latin)
     : args_(strict && (args >= 0 ? args != 0 : basalt::core::exp_flag("qc_lang_args", 0) != 0)),
       m_(m), delta_(delta), strict_(strict), other_(strict && !other_ok && basalt::core::exp_flag("qc_lang_other", 1) != 0),
       fill_(strict && basalt::core::exp_flag("qc_lang_gloss_fill", 0) != 0),
@@ -371,6 +441,7 @@ LangGuard::LangGuard(const LangMask& m, float delta, bool strict, const int64_t*
     paren_len_ = (int) basalt::core::exp_flag("qc_lang_paren_len", 80);
     paren_glue_ = paren_ && basalt::core::exp_flag("qc_lang_paren_glue", 0) != 0;
     hyphen_ = glue_ > 0 ? (int) basalt::core::exp_flag("qc_lang_hyphen", 0) : 0;
+    latin_mark_ = other_ && (latin >= 0 ? latin != 0 : basalt::core::exp_flag("qc_lang_latin", 0) != 0);
     bash_ = args_ && basalt::core::exp_flag("qc_lang_bash", 0) != 0;
     hex_ = (int) basalt::core::exp_flag("qc_hex_guard", 0);
     size_t from = 0;
@@ -446,6 +517,22 @@ bool LangGuard::viet(const Ctx& c, int32_t t) const {
     return viet_syllable(std::string(c.lat, c.lat_n) + s);   // ("ri" + "êng")
 }
 
+bool LangGuard::marked(const Ctx& c, int32_t t) const {
+    if (!latin_mark_ || c.code || c.inline_code || c.pend_n > 0) return false;
+    const uint32_t f = m_.flags[(size_t) t];
+    if (!(f & LangMask::kMark)) return false;
+    const std::string& s = m_.text[(size_t) t];
+    const bool on = c.latin && s.front() != ' ';   // the word goes on ("do" + "ğru")
+    if (on ? !c.lat_ko : !((c.prev == 2 || c.ko_sp) && (f & LangMask::kLeadLower))) return false;
+    // the word so far: a pinyin syllable with its tone is left alone ("불 bù", "원 w" + "én")
+    size_t a = 0, e;
+    while (a < s.size() && s[a] == ' ') ++a;
+    for (e = a; e < s.size() && ((((uint8_t) s[e] | 0x20) >= 'a' && ((uint8_t) s[e] | 0x20) <= 'z') || (uint8_t) s[e] >= 0x80); ++e) {}
+    if (on && c.lat_n > sizeof c.lat) return true;
+    if (!c.roman) return true;   // no romanization in the reply so far: "자기 chú의", "구조물의 hài hòa" are not pinyin
+    return !pinyin_syllable((on ? std::string(c.lat, c.lat_n) : std::string()) + s.substr(a, e - a));
+}
+
 int LangGuard::joins(const Ctx& c, int32_t t) const {
     const std::string& tok = m_.text[(size_t) t];
     if (tok.empty()) return 1;
@@ -509,6 +596,7 @@ bool LangGuard::penalized(const Ctx& c, int32_t t) const {
             ((s & 2) ? (uint32_t) LangMask::kKana : 0u) | ((s & 4) ? (uint32_t) LangMask::kOther : 0u);
     }
     if (other_ && ((f & LangMask::kOther) || viet(c, t))) return true;
+    if (marked(c, t)) return true;   // (qc_lang_latin) "수행도 doğru 방향으로", "사업 modèle에"
     if (broken(c, t) || glued(c, t)) return true;
     if (strict_) {   // Han, kana, and an empty gloss or one that starts the word again: "()", "기(기)"
         if ((f & (LangMask::kKana | LangMask::kHan)) != 0 || ((f & LangMask::kEmptyPair) && c.prev_ns == 2)) return true;
@@ -619,8 +707,13 @@ void LangGuard::step(Ctx& c, int32_t t) const {
             c.glue_low = (uint8_t) (c.glue_low + (ch >= 'a'));
         }
         c.hy = hyphen_ > 0 && ch == '-' && c.prev == 2;   // (qc_lang_hyphen)
+        const bool after_ko = c.prev == 2 || c.ko_sp;   // (qc_lang_latin) right after Hangul, or the spaces after it
+        const bool was_latin = c.latin;
+        c.ko_sp = ch == ' ' && after_ko;
+        if (is_roman_mark(ch)) c.roman = true;
         c.prev = cls(ch);
         c.latin = is_latin(ch) || (ch >= 0x1E00 && ch <= 0x1EFF);
+        if (c.latin && !was_latin) c.lat_ko = after_ko && is_lower_latin(ch);
         if (!c.latin) {
             c.lat_n = 0;
         } else if (c.lat_n <= sizeof c.lat) {
@@ -642,7 +735,7 @@ void LangGuard::step(Ctx& c, int32_t t) const {
         if (c.prev == 2) c.line_hangul = true;
         else if (ch == '\n') c.line_hangul = false;
     };
-    const auto on_bad = [&] { c.prev = c.prev_ns = 0; c.latin = false; c.lat_n = 0; c.glue_n = c.glue_low = 0; c.glue_hy = c.hy = false; c.ticks = 0; c.line_blank = false; };
+    const auto on_bad = [&] { c.prev = c.prev_ns = 0; c.latin = false; c.ko_sp = c.lat_ko = false; c.lat_n = 0; c.glue_n = c.glue_low = 0; c.glue_hy = c.hy = false; c.ticks = 0; c.line_blank = false; };
     // (qc_lang_args) inside a tool call the markup is read, and the text context steps over a judged value's characters alone
     const size_t left = !c.call ? walk(*src, on_char, on_bad)
                                 : walk(*src, [&](uint32_t ch) { if (call_char(c, ch)) on_char(ch); }, [&] { if (c.arg != 0) on_bad(); });
@@ -1048,7 +1141,7 @@ int LangGuard::peek(const int32_t* out, int rows, int first) const {
         if (hex_bad(c, out[i])) return hex_row_ = i;   // a word in the middle of a hex value (qc_hex_guard)
         if (penalized(c, out[i])) {
             const uint32_t f = out[i] >= 0 && (size_t) out[i] < m_.flags.size() ? m_.flags[(size_t) out[i]] : 0;
-            other_hit_ = !(f & (LangMask::kHan | LangMask::kKana)) && ((f & LangMask::kOther) || completes(c, out[i]) == 4 || (other_ && viet(c, out[i])));
+            other_hit_ = !(f & (LangMask::kHan | LangMask::kKana)) && ((f & LangMask::kOther) || completes(c, out[i]) == 4 || (other_ && viet(c, out[i])) || marked(c, out[i]));
             if (other_hit_) {   // inside a Latin word started in this window (" ti" + "ềm"): the word's start
                 const bool inside = c.latin && !m_.text[(size_t) out[i]].empty() && m_.text[(size_t) out[i]].front() != ' ';
                 if (inside && !fill_ && head >= first) return head;
@@ -1141,7 +1234,8 @@ const std::vector<float>& LangGuard::bias_lang(const int32_t* out, int first, in
     const uint32_t key = (uint32_t) c.gloss | (uint32_t) c.line_hangul << 1 | (uint32_t) (c.pend_n > 0) << 2 |
                          (uint32_t) c.prev << 3 | (uint32_t) c.free << 5 |
                          (uint32_t) (glue_ > 0 && !c.code && !c.inline_code) << 6 | (uint32_t) c.arg << 7 |
-                         (uint32_t) c.hy << 9 | (uint32_t) (c.depth > 0) << 10;
+                         (uint32_t) c.hy << 9 | (uint32_t) (c.depth > 0) << 10 |
+                         (latin_mark_ ? (uint32_t) c.ko_sp << 11 | (uint32_t) c.latin << 12 | (uint32_t) c.lat_ko << 13 | (uint32_t) c.roman << 14 : 0u);
     // (inside a Latin word the penalty reads the word's letters: no cache either)
     // (in the place of an English piece glued to Hangul: Hangul, a space or a line break, no sign the English follows)
     const bool glue_at = row == glue_row_;

@@ -141,6 +141,38 @@ _OTHER_SCRIPT = re.compile("[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u0
                            "multilingual|i18n|l10n|unicode|프랑스어|포르투갈어|체코어|french|portuguese|czech", re.IGNORECASE)
 
 
+# qwen4 custom (qc_lang_latin): a conversation about a language written in Latin letters with marks, or about words as
+# they are written abroad: such a letter in a user text, the language or a country that writes it named, a loanword's
+# or a name's original spelling asked for. The guard then keeps a marked-Latin word after Hangul (lang_latin=0): "프랑스어로
+# '매우 좋아요'는 très bien", "스페인어로 내일은 mañana". Any user turn counts, not the last alone: "다음 표현은?" goes on
+# with the lesson an earlier turn started.
+_LATIN_LANG = re.compile("[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f]|"
+                         "프랑스|불어|스페인|에스파냐|독일|터키|튀르키예|포르투갈|브라질|이탈리아|라틴|멕시코|아르헨티나|칠레|페루|콜롬비아|쿠바|"
+                         "폴란드|체코|슬로바키아|헝가리|루마니아|크로아티아|슬로베니아|스웨덴|노르웨이|덴마크|핀란드|아이슬란드|네덜란드|벨기에|"
+                         "스위스|오스트리아|에스토니아|라트비아|리투아니아|알바니아|카탈루냐|아일랜드|인도네시아|말레이|필리핀|타갈로그|스와힐리|"
+                         "하와이|에스페란토|유럽|로마자|발음\\s*기호|외래어|외국어|원어|어원|악센트\\s*(?:부호|기호)|억양\\s*부호|"
+                         # (the names alone ignore case: with the whole pattern doing so, "ı" and "ſ" of the class match i and s)
+                         "(?i:french|spanish|german|turkish|portuguese|italian|\\blatin|polish|czech|hungarian|romanian|croatian|"
+                         "swedish|norwegian|danish|finnish|icelandic|dutch|catalan|indonesian|malay|tagalog|swahili|esperanto|romaniz|"
+                         "diacritic|accent(?:ed\\b|\\s*marks?\\b))")   # (not "accent" alone: a UI's accent color)
+
+
+def _user_texts(messages):
+    """The texts of the user messages (a tool result alone holds none)."""
+    if not isinstance(messages, list):
+        return
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            yield c
+        elif isinstance(c, list):
+            for x in c:
+                if isinstance(x, dict) and x.get("type") in ("text", "input_text") and isinstance(x.get("text"), str):
+                    yield x["text"]
+
+
 def _last_user_text(messages) -> str | None:
     """The text of the last user message that holds text (a tool result alone is skipped), or None without one."""
     if not isinstance(messages, list):
@@ -820,6 +852,13 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 other = bool(text and _OTHER_SCRIPT.search(text))
             if strict and other:
                 keys += " lang_other=1"
+            # "lang_latin": true/false, else a conversation about a language in Latin letters keeps its marked words
+            # (without either the engine's --exp qc_lang_latin decides)
+            latin = sampling.get("lang_latin")
+            if isinstance(latin, bool):
+                keys += f" lang_latin={int(latin)}"
+            elif strict and not other and any(_LATIN_LANG.search(t) for t in _user_texts(sampling.get("messages"))):
+                keys += " lang_latin=0"
             # "lang_args": true/false judges a tool call's text arguments too (strict alone; without it the engine's
             # --exp qc_lang_args decides)
             args = sampling.get("lang_args")

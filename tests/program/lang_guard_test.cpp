@@ -27,7 +27,8 @@ enum : int32_t { A, HAN, ZHONG, GUO, ZHONGGUO, NO, OPEN, CLOSE, NL, THINK, UNTHI
                  P_HTML, P_PY,
                  ZEROX, XFF, XC, D9, D4, HB, HDA, SP_MARTIAL, SP_D, LOOD, SP_ELSE, SUF_U, SUF_UL, D7, AB, COMMA, SLASHES, BLK, BLK_END, STR_IMG,
                  STR_BLK, DECR, HTML_CMT, HASH_SP, P_MD, P_JS, V_R, XFFF, SP_IN, EACE, HD, SP_A, SP_EACE, SP_DEF,
-                 LBR, COLON, EQ_SP, EQ, QUOTE, XA, XD, X21, XA166, SP_MAP, SP_KO, BASH, JS, P_SH, SQL_ORDER, RET, COMMENT_HASH, HY, HY_FOUND, N };
+                 LBR, COLON, EQ_SP, EQ, QUOTE, XA, XD, X21, XA166, SP_MAP, SP_KO, BASH, JS, P_SH, SQL_ORDER, RET, COMMENT_HASH, HY, HY_FOUND,
+                 SP_DOGRU, DO, GRU, GUCLU, SP_MA, SP_ZURICH, SP_MODELE, SP_BU, SP_W, EN_GRAVE, SP_GI, N };
 std::vector<std::string> toy_bytes() {
     std::vector<std::string> b(N);
     b[A] = "a";
@@ -108,6 +109,17 @@ std::vector<std::string> toy_bytes() {
     b[COMMENT_HASH] = "  # note";
     b[HY] = "-";
     b[HY_FOUND] = "-found";
+    b[SP_DOGRU] = " do\xC4\x9Fru";        // " doğru" (Turkish)
+    b[DO] = "do";
+    b[GRU] = "\xC4\x9Fru";               // "ğru"
+    b[GUCLU] = "g\xC3\xBC\xC3\xA7l\xC3\xBC";   // "güçlü"
+    b[SP_MA] = " m\xC4\x81";              // " mā" (pinyin, a macron)
+    b[SP_ZURICH] = " Z\xC3\xBCrich";      // " Zürich"
+    b[SP_MODELE] = " mod\xC3\xA8le";      // " modèle"
+    b[SP_BU] = " b\xC3\xB9";              // " bù" (pinyin, a grave)
+    b[SP_W] = " w";
+    b[EN_GRAVE] = "\xC3\xA8n";            // "èn"
+    b[SP_GI] = " g\xC3\xAC";              // " gì" (Vietnamese: no pinyin syllable)
     return b;
 }
 int peek(LangGuard& g, std::vector<int32_t> out) { return g.peek(out.data(), (int) out.size(), 0); }
@@ -739,6 +751,49 @@ int main() {
         }
         exp.erase("qc_lang_paren_glue");
         exp.erase("qc_lang_bash");
+        exp.erase("qc_lang_paren");
+    }
+    {   // qwen4 custom (qc_lang_latin): a word of another language in marked Latin letters, written after Hangul (2026-12-18)
+        auto& exp = basalt::core::diagnostics().exp;
+        exp["qc_lang_paren"] = 1.0;
+        {
+            LangGuard g(*m, 10.0f, true, answer.data(), answer.size());
+            check(peek(g, {HAN, SP_DOGRU, KO_B}) == -1 && peek(g, {HAN, GUCLU, KO_B}) == -1, "latin: off by default");
+        }
+        exp["qc_lang_latin"] = 1.0;
+        {
+            LangGuard g(*m, 10.0f, true, answer.data(), answer.size());
+            check(peek(g, {HAN, SP_DOGRU, KO_B}) == 1 && peek(g, {HAN, SP_MODELE, KO_B}) == 1,
+                  "latin: a lower-case word with a marked letter after Hangul and a space is penalized");
+            check(peek(g, {HAN, SPACE, GUCLU, KO_B}) == 2 && peek(g, {HAN, SPACE, SPACE, GUCLU, KO_B}) == 3 && peek(g, {HAN, GUCLU, KO_B}) == 1,
+                  "latin: ... the space picked before it, or none");
+            check(peek(g, {HAN, SPACE, DO, GRU, KO_B}) == 2, "latin: the mark in a later piece: from the word's start");
+            check(peek(g, {HAN, SP_MA, KO_B}) == -1 && peek(g, {HAN, SP_ZURICH, KO_B}) == -1,
+                  "latin: a romanization's macron and a name stay");
+            check(peek(g, {HAN, SP_MA, HAN, SP_BU, KO_B}) == -1 && peek(g, {HAN, SP_MA, HAN, SP_W, EN_GRAVE, OPEN}) == -1 &&
+                      peek(g, {HAN, SP_MA, HAN, SP_GI, KO_B}) == 3,
+                  "latin: after a romanization's letter a pinyin syllable with its tone stays, in pieces too; a word that is none does not");
+            check(peek(g, {HAN, SP_BU, KO_B}) == 1 && peek(g, {HAN, SP_W, EN_GRAVE, OPEN}) == 1,
+                  "latin: ... in a reply with no romanization so far it is another language's word (\"자기 chú의\")");
+            check(peek(g, {HAN, STARS, GUCLU, STARS}) == -1 && peek(g, {HAN, OPEN, GUCLU, CLOSE}) == -1 &&
+                      peek(g, {HAN, TICK, GUCLU, TICK}) == -1 && peek(g, {A, SPACE, GUCLU, KO_B}) == -1,
+                  "latin: in bold, a parenthesis, inline code or after Latin it stays");
+            const std::vector<int32_t> row = {HAN, SP_DOGRU};
+            const std::vector<float> none;
+            const std::vector<float>& rb = g.bias_at(row.data(), 0, 1, none);
+            check(rb[SP_DOGRU] < 0.0f && rb[SP_MODELE] < 0.0f && rb[KO_B] == 0.0f && rb[SP_KO] == 0.0f,
+                  "latin: the redraw takes Hangul in the word's place");
+            LangGuard l(*m, 5.0f, false, answer.data(), answer.size());
+            check(peek(l, {HAN, SP_DOGRU, KO_B}) == -1, "latin: lenient leaves it alone");
+            LangGuard o(*m, 10.0f, true, answer.data(), answer.size(), true);
+            check(peek(o, {HAN, SP_DOGRU, KO_B}) == -1, "latin: a request about another script leaves it alone");
+            LangGuard r0(*m, 10.0f, true, answer.data(), answer.size(), false, -1, 0);
+            check(peek(r0, {HAN, SP_DOGRU, KO_B}) == -1, "latin: a request's lang_latin=0 turns it off");
+            exp.erase("qc_lang_latin");
+            LangGuard r1(*m, 10.0f, true, answer.data(), answer.size(), false, -1, 1);
+            check(peek(r1, {HAN, SP_DOGRU, KO_B}) == 1, "latin: ... and lang_latin=1 on, without the option");
+        }
+        exp.erase("qc_lang_latin");
         exp.erase("qc_lang_paren");
     }
     {   // qc_hex_guard: a hex value in code is not broken off with a word

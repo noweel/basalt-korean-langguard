@@ -75,6 +75,18 @@
 // model does want stays, being the likeliest. (Waiting for the "한" or "할" that follows such a word found its start
 // in an earlier window in all but 5 of some 60 places.) Without drafts every pick is the last of its window, so every
 // English word then starts with its likeliest token. --exp qc_lang_repick=0 leaves them alone.
+// --exp qc_lang_latin=1 (off by default) also draws again a word of another language written in Latin letters with a
+// mark ("수행도 doğru 방향으로", "사업 modèle에", "자기 chú의", "가장 güçlü."): a lower-case word that starts right after
+// Hangul or the spaces after it and holds a marked letter of Latin-1 or Latin Extended-A/-B. Left alone: a name
+// ("Zürich"), a romanization's own marks (the macron and caron of pinyin, Hepburn and Sanskrit: "mā", "nirvāṇa"), a
+// pinyin syllable with its tone as an acute or a grave once the reply has written a macron or caron letter ("mā", "mǎ"
+// before "불 bù + 4성", "문 wèn": 8 such picks in the answers about Chinese tones of 22,880 replayed replies; with no
+// romanization so far "자기 chú의" and "구조물의 hài hòa" are words of another language), and a word in bold, quotes,
+// a parenthesis or code, where a transcription is written. A request's `lang_latin=0|1` sets its own: the server sends
+// 0 for a conversation about a language written in Latin letters ("프랑스어로 '매우 좋아요'는 très bien", "스페인어로
+// 내일은 mañana"), where such words are the answer. (One model wrote Turkish,
+// French and Vietnamese words this way, 4 of 170 Korean answers with the guard on; the English-word repick does not
+// see them, their start being no ASCII word or the model's own likeliest pick.)
 // In either mode, and in the thinking too, the guard breaks a repetition: a unit of 1 to 8 tokens written 12 times in
 // a row, or one of 9 to 32 tokens (a line, a sentence) 6 times, outside code and tool calls. A unit that holds no letter
 // or digit may repeat 8/3 as often (32 times: a table's lines and a ruler repeat too). The model falls into one on its own ("「 「 「" through the end of a thinking, in every run with the guard on or
@@ -176,7 +188,8 @@ struct LangMask {
     enum : uint32_t { kKana = 1, kRun = 2, kLeadHan = 4, kHan = 8, kGlued = 16, kForeign = 32, kOpen = 64, kLatin = 128,
                       kClose = 256, kBlank = 512, kLeadHangul = 1024, kLeadLatin = 2048, kLeadClose = 4096,
                       kEmptyPair = 8192, kSafe = 16384, kLeadNewline = 32768, kOther = 65536, kWord = 131072,
-                      kAccent = 262144, kViet = 524288, kPiece = 1048576, kJoin = 2097152, kContent = 4194304 };
+                      kAccent = 262144, kViet = 524288, kPiece = 1048576, kJoin = 2097152, kContent = 4194304,
+                      kMark = 8388608, kLeadLower = 16777216 };
     std::vector<uint32_t> flags;      ///< per token id: kKana, kRun (2+ Han in a row), kLeadHan, kHan (any), kGlued
                                      ///< (Hangul then Han), kForeign (a letter of a script other than Latin: Cyrillic,
                                      ///< Greek...), kLatin (a Latin letter), kOpen / kClose (a parenthesis), kBlank
@@ -188,7 +201,9 @@ struct LangMask {
                                      ///< kAccent (Latin with one of àáâãêìíòóôõùúý), kViet (a Vietnamese syllable),
                                      ///< kPiece (its first byte goes on with a character an earlier token started),
                                      ///< kJoin (it starts with one of _ / \ @ # ~ ^, or a period and a letter),
-                                     ///< kContent (a letter of any script or a digit)
+                                     ///< kContent (a letter of any script or a digit), kMark (its first word holds a
+                                     ///< Latin letter with a mark no romanization writes) and kLeadLower (that word
+                                     ///< starts with a lower-case letter): qc_lang_latin
     std::vector<std::string> text;   ///< per token id: its bytes (the context walks them)
     std::vector<uint8_t> outside;    ///< per token id: the scripts of its characters outside parentheses (1 Han, 2 kana,
                                      ///< 4 another script's letter) when it starts outside one; << 4: when inside one
@@ -209,7 +224,10 @@ public:
     /// `ids`: the prompt (and any reply already written): the last thinking tag in it says where the picks start.
     /// `other_ok`: the request is about Vietnamese or another script: those letters are left alone.
     /// `args`: the request's lang_args (1 a tool call's text arguments are judged too, 0 not, -1 --exp qc_lang_args).
-    LangGuard(const LangMask& m, float delta, bool strict, const int64_t* ids, size_t n, bool other_ok = false, int args = -1);
+    /// `latin`: the request's lang_latin (0: a conversation about a language in Latin letters keeps its marked words,
+    /// 1 they are drawn again, -1 --exp qc_lang_latin).
+    LangGuard(const LangMask& m, float delta, bool strict, const int64_t* ids, size_t n, bool other_ok = false, int args = -1,
+              int latin = -1);
     /// The first row in [first, rows) whose pick is penalized, or -1; or the row before it, when that row opened the
     /// gloss the penalized pick starts (bias_at() then penalizes the parenthesis too). The context does not move.
     /// With --exp qc_lang_gloss_fill=1 the opener is never that row: the gloss is always filled (bias_at's gloss start),
@@ -297,6 +315,9 @@ private:
         uint8_t prev = 0;           ///< the last character: 0 other, 1 Han, 2 Hangul
         uint8_t prev_ns = 0;        ///< the same for the last character other than a space
         bool latin = false;         ///< the last character is a Latin letter: a pick may go on inside its word
+        bool ko_sp = false;         ///< the last characters are spaces written after Hangul (qc_lang_latin)
+        bool lat_ko = false;        ///< the Latin word started lower-case right after Hangul or such spaces (qc_lang_latin)
+        bool roman = false;         ///< the reply has written a romanization's macron or caron letter (qc_lang_latin)
         uint8_t lat_n = 0;          ///< that word's bytes so far (more than lat holds: 255)
         char lat[12] = {};
         uint8_t glue_n = 0;         ///< the ASCII letters so far of a run written right after Hangul (0: not in one)
@@ -379,6 +400,8 @@ private:
     bool penalized(const Ctx& c, int32_t t) const;
     /// The token is, or finishes, a Vietnamese syllable in letters other languages use too.
     bool viet(const Ctx& c, int32_t t) const;
+    /// (qc_lang_latin) `t` starts or goes on with a lower-case word of marked Latin letters written after Hangul.
+    bool marked(const Ctx& c, int32_t t) const;
     /// The script the token gives the character the context left unfinished: 1 Han, 3 kana, 4 Vietnamese or another
     /// script's letter, 0 none of them.
     int completes(const Ctx& c, int32_t t) const;
@@ -419,6 +442,7 @@ private:
     // (qc_lang_hyphen): an English run after Hangul and a hyphen counts as glued ("마감에서-found된");
     // 1 the answer and a document's argument, 2 a code file's argument too
     int hyphen_ = 0;
+    bool latin_mark_ = false;   // strict: a lower-case word with a marked Latin letter after Hangul is drawn again (qc_lang_latin)
     // (qc_lang_bash): bash's command is judged as a code file's text (Han or kana glued to Hangul)
     bool bash_ = false;
     mutable int probe_row_ = -1;       // peek(): the last row scanned, when its pick opened a gloss (probe_row())

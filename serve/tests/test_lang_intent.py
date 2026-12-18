@@ -112,6 +112,29 @@ class LangIntent(unittest.TestCase):
         self.assertFalse(any(k.startswith("lang_args=") for k in keys(lang_args="yes")))
         self.assertFalse(any(k.startswith("lang_args=") for k in keys(lang_args=True, hanja_filter=False)))
 
+    def test_lang_latin(self):
+        """qc_lang_latin: a conversation about a language in Latin letters keeps its marked words (lang_latin=0)."""
+        keys = lambda msgs, **kw: ProcessEngine.sampling_keys({"messages": msgs, **kw}).split()
+        user = lambda t: [{"role": "user", "content": t}]
+        for t in ("프랑스어 인사말 알려 줘.", "스페인어로 내일이 뭐야?", "터키 여행 회화 몇 개만.", "café 철자가 맞아?",
+                  "크렘 브륄레의 원어 표기는?", "How do I say thanks in French?", "SPANISH verbs"):
+            # (French, Portuguese and Czech are lang_other's already, which turns the rule off as well)
+            self.assertTrue({"lang_latin=0", "lang_other=1"} & set(keys(user(t))), t)
+        self.assertIn("lang_latin=0", keys(user("스페인어로 내일이 뭐야?")))
+        for t in ("KV 캐시가 뭐야?", "재무제표에서 유동비율 해석법", "git rebase 설명", "database index", "released version based on IS"):
+            self.assertFalse([k for k in keys(user(t)) if k.startswith("lang_latin")], t)   # (the engine's --exp decides)
+        # an earlier turn started the lesson
+        msgs = [{"role": "user", "content": "프랑스어 공부를 도와줘."}, {"role": "assistant", "content": "네."},
+                {"role": "user", "content": [{"type": "text", "text": "다음 표현은?"}]}]
+        self.assertTrue({"lang_latin=0", "lang_other=1"} & set(keys(msgs)))
+        msgs[0]["content"] = "독일어 공부를 도와줘."
+        self.assertIn("lang_latin=0", keys(msgs))
+        # the request's own field wins; a lenient request and one about another script send none (the rule is strict's)
+        self.assertIn("lang_latin=1", keys(user("독일어 인사말 알려 줘."), lang_latin=True))
+        self.assertIn("lang_latin=0", keys(user("KV 캐시가 뭐야?"), lang_latin=False))
+        self.assertFalse([k for k in keys(user("프랑스어 문장을 일본어로 번역해 줘.")) if k.startswith("lang_latin")])
+        self.assertFalse([k for k in keys(user("프랑스어와 러시아어 인사말")) if k.startswith("lang_latin")])
+
     def test_tool_result_skipped(self):
         msgs = [{"role": "user", "content": "쓰촨 요리 이름을 한자와 함께 소개해 줘."},
                 {"role": "assistant", "content": "", "tool_calls": []},

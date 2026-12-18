@@ -68,6 +68,7 @@ protected:
     int req_lang_strict{};   // lang_strict=0|1: its mode (lenient when absent)
     int req_lang_other{};    // lang_other=1: strict leaves Vietnamese letters and other scripts alone
     int req_lang_args{-1};   // lang_args=0|1: strict judges a tool call's text arguments too (-1: --exp qc_lang_args)
+    int req_lang_latin{-1};  // lang_latin=0|1: strict draws again a marked-Latin word of another language (-1: --exp qc_lang_latin)
     std::unique_ptr<LangGuard> lguard{};
     std::vector<float> req_bias{};
     std::string emb_path{};

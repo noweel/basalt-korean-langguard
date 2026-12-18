@@ -76,6 +76,7 @@ Flow Request::parse() {
     req_lang_strict = 0;
     req_lang_other = 0;
     req_lang_args = -1;
+    req_lang_latin = -1;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
         for (;;) {
@@ -102,6 +103,7 @@ Flow Request::parse() {
             else if (key == "lang_strict") req_lang_strict = std::atoi(tok.c_str() + eq + 1);
             else if (key == "lang_other") req_lang_other = std::atoi(tok.c_str() + eq + 1);
             else if (key == "lang_args") req_lang_args = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "lang_latin") req_lang_latin = std::atoi(tok.c_str() + eq + 1);
             else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
@@ -313,7 +315,7 @@ Flow Request::parse() {
         delta > 0.0f && runtime_.grammar_vocab && req_ppl < 0 && req_score < 0)
         if (const LangMask* lm = lang_mask(*runtime_.grammar_vocab); lm != nullptr && lm->run_tokens > 0)
             lguard = std::make_unique<LangGuard>(*lm, delta, req_lang_strict != 0, ids.data(), ids.size(), req_lang_other != 0,
-                                                 req_lang_args);
+                                                 req_lang_args, req_lang_latin);
     if (lguard != nullptr && !runtime_.o.eos_ids.empty()) lguard->set_end((int32_t) runtime_.o.eos_ids.front());
     runtime_.req_imgs.clear();
     if (geni && !runtime_.o.vision) { std::printf("ERR this engine was started without --vision or --vision-external\n"); return Flow::next; }
