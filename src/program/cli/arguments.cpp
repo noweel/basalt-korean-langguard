@@ -303,6 +303,27 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         if (code != 0) return code;
         break;
     }
+    case Flag::exp: {   // qwen4 custom: a model without its own --exp takes the list for the shared code (the language guard's qc_lang_*)
+        int code = 0;
+        if (adapter != nullptr && adapter->apply_flag(row, v, args, o, code)) {
+            if (code != 0) return code;
+            break;
+        }
+        const std::string list = args.next(row.name);   // NAME=VALUE[,NAME=VALUE...]
+        for (size_t at = 0; at < list.size();) {
+            size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            const std::string kv = list.substr(at, end - at);
+            at = end + 1;
+            const size_t eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) {
+                basalt::log::error("basalt", "--exp needs NAME=VALUE");
+                return 2;
+            }
+            diag.exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
+        }
+        break;
+    }
     default: {   // a model's own
         int code = 0;
         if (adapter == nullptr || !adapter->apply_flag(row, v, args, o, code)) {
