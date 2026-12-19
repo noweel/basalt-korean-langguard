@@ -303,7 +303,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
         if (code != 0) return code;
         break;
     }
-    case Flag::exp: {   // qwen4 custom: a model without its own --exp takes the list for the shared code (the language guard's qc_lang_*)
+    case Flag::exp: {   // a model without its own --exp takes the list for the shared code (the language guard's qc_lang_*)
         int code = 0;
         if (adapter != nullptr && adapter->apply_flag(row, v, args, o, code)) {
             if (code != 0) return code;

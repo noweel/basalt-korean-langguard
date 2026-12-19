@@ -753,7 +753,7 @@ int main() {
         exp.erase("qc_lang_bash");
         exp.erase("qc_lang_paren");
     }
-    {   // qwen4 custom (qc_lang_latin): a word of another language in marked Latin letters, written after Hangul (2026-12-18)
+    {   // (qc_lang_latin) a word of another language in marked Latin letters, written after Hangul (2026-12-18)
         auto& exp = basalt::core::diagnostics().exp;
         exp["qc_lang_paren"] = 1.0;
         {

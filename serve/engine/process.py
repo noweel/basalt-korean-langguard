@@ -141,7 +141,7 @@ _OTHER_SCRIPT = re.compile("[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u0
                            "multilingual|i18n|l10n|unicode|프랑스어|포르투갈어|체코어|french|portuguese|czech", re.IGNORECASE)
 
 
-# qwen4 custom (qc_lang_latin): a conversation about a language written in Latin letters with marks, or about words as
+# (qc_lang_latin) a conversation about a language written in Latin letters with marks, or about words as
 # they are written abroad: such a letter in a user text, the language or a country that writes it named, a loanword's
 # or a name's original spelling asked for. The guard then keeps a marked-Latin word after Hangul (lang_latin=0): "프랑스어로
 # '매우 좋아요'는 très bien", "스페인어로 내일은 mañana". Any user turn counts, not the last alone: "다음 표현은?" goes on
