@@ -6,6 +6,12 @@
 
 > A decode-time language guard for Korean answers on Basalt: only the pick that would bring another script into a Korean answer is drawn again. On 85 Korean questions, answers with mixed-in scripts went from 76/85 to 0/85 on Qwen4-35B-A3B and from 20/85 to 0/85 on Mistral 5 Nano.
 
+## 업데이트 (2026-12-19)
+
+1. **상위 main에 맞춤**: Basalt main `3eec3afc1`(2026-12-18, v0.9.0 이후)로 갱신했습니다.
+2. **혼입 사례 추가**: 한글 뒤에 부호 붙은 라틴 외국어 단어가 섞이는 경우를 막습니다("수행도 doğru 방향으로", "사업 modèle에"처럼 터키어·프랑스어·베트남어 단어가 들어간 경우). 옵션은 `qc_lang_latin=1`입니다.
+3. **NemoChonk Nano 대응**: Mistral 5 Nano(`mistralai/NemoChonk-Nano-95B-A7B-Preview`)에서도 같은 검사 옵션이 동작합니다. 혼입이 있는 한국어 답이 20/85에서 0/85로 줄었습니다.
+
 ## 한눈에 보기
 
 | | |
